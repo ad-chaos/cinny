@@ -54,12 +54,7 @@ export function SpaceSearch() {
         <Scroll ref={scrollRef} hideTrack visibility="Hover">
           <PageContent>
             <PageContentCenter>
-              <MessageSearch
-                defaultRoomsFilterName={space.name}
-                allowGlobal
-                rooms={rooms}
-                scrollRef={scrollRef}
-              />
+              <MessageSearch rooms={rooms} scrollRef={scrollRef} />
             </PageContentCenter>
           </PageContent>
         </Scroll>

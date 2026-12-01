@@ -8,6 +8,7 @@ import {
 } from 'matrix-js-sdk';
 import { useCallback } from 'react';
 import { useMatrixClient } from '../../hooks/useMatrixClient';
+import { inDateRange } from './searchQuery';
 
 export type ResultItem = {
   rank: number;
@@ -20,10 +21,25 @@ export type ResultGroup = {
   items: ResultItem[];
 };
 
+export type ScanProgress = {
+  /** Number of events fetched from history in this page. */
+  scanned: number;
+  /** Number of encrypted events that could not be decrypted in this page. */
+  undecryptable: number;
+  /** Timestamp of the oldest event reached in the room currently being scanned. */
+  oldestTs?: number;
+  /** Number of rooms whose history has been fully scanned. */
+  roomsDone: number;
+  /** Number of rooms being scanned. */
+  totalRooms: number;
+};
+
 export type SearchResult = {
   nextToken?: string;
   highlights: string[];
   groups: ResultGroup[];
+  /** Present only for client-side scans of encrypted rooms. */
+  scan?: ScanProgress;
 };
 
 const groupSearchResult = (results: ISearchResult[]): ResultGroup[] => {
@@ -68,10 +84,21 @@ export type MessageSearchParams = {
   order?: string;
   rooms?: string[];
   senders?: string[];
+  /** Only messages sent before this timestamp (ms, exclusive). */
+  before?: number;
+  /** Only messages sent at or after this timestamp (ms). */
+  after?: number;
 };
+
+/**
+ * Server-side search has no date filter, so date-filtered pages are filtered here.
+ * Keep fetching (up to this many requests) so a page is rarely empty.
+ */
+const MAX_DATE_FILTERED_REQUESTS = 10;
+
 export const useMessageSearch = (params: MessageSearchParams) => {
   const mx = useMatrixClient();
-  const { term, order, rooms, senders } = params;
+  const { term, order, rooms, senders, before, after } = params;
 
   const searchMessages = useCallback(
     async (nextBatch?: string) => {
@@ -102,13 +129,34 @@ export const useMessageSearch = (params: MessageSearchParams) => {
         },
       };
 
-      const r = await mx.search({
-        body: requestBody,
-        next_batch: nextBatch === '' ? undefined : nextBatch,
-      });
-      return parseSearchResult(r);
+      const search = async (batch?: string) =>
+        parseSearchResult(
+          await mx.search({
+            body: requestBody,
+            next_batch: batch === '' ? undefined : batch,
+          })
+        );
+
+      if (before === undefined && after === undefined) return search(nextBatch);
+
+      const range = { before, after };
+      const filtered: SearchResult = { highlights: [], groups: [], nextToken: nextBatch };
+      for (let i = 0; i < MAX_DATE_FILTERED_REQUESTS; i += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        const page = await search(filtered.nextToken);
+        filtered.nextToken = page.nextToken;
+        filtered.highlights.push(...page.highlights);
+        page.groups.forEach((group) => {
+          const items = group.items.filter((item) =>
+            inDateRange(item.event.origin_server_ts, range)
+          );
+          if (items.length > 0) filtered.groups.push({ ...group, items });
+        });
+        if (filtered.groups.length > 0 || !filtered.nextToken) break;
+      }
+      return filtered;
     },
-    [mx, term, order, rooms, senders]
+    [mx, term, order, rooms, senders, before, after]
   );
 
   return searchMessages;

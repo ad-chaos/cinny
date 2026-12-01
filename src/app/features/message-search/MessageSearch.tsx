@@ -14,14 +14,18 @@ import { SequenceCard } from '../../components/sequence-card';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { ScrollTopContainer } from '../../components/scroll-top-container';
 import { ContainerColor } from '../../styles/ContainerColor.css';
-import { decodeSearchParamValueArray, encodeSearchParamValueArray } from '../../pages/pathUtils';
+import { decodeSearchParamValueArray } from '../../pages/pathUtils';
 import { useRooms } from '../../state/hooks/roomList';
 import { allRoomsAtom } from '../../state/room-list/roomList';
 import { mDirectAtom } from '../../state/mDirectList';
 import { MessageSearchParams, useMessageSearch } from './useMessageSearch';
 import { SearchResultGroup } from './SearchResultGroup';
+import { EncryptedSearchResults } from './EncryptedSearchResults';
+import { isEverywhere, parseSearchQuery } from './searchQuery';
+import { resolveSearchQuery } from './resolveSearchQuery';
+import { SearchQueryNotices } from './SearchQuerySummary';
+import { roomInsertValue } from './useOperatorSuggestions';
 import { SearchInput } from './SearchInput';
-import { SearchFilters } from './SearchFilters';
 import { VirtualTile } from '../../components/virtualizer';
 
 const useSearchPathSearchParams = (searchParams: URLSearchParams): _SearchPathSearchParams =>
@@ -37,19 +41,11 @@ const useSearchPathSearchParams = (searchParams: URLSearchParams): _SearchPathSe
   );
 
 type MessageSearchProps = {
-  defaultRoomsFilterName: string;
-  allowGlobal?: boolean;
   rooms: string[];
   senders?: string[];
   scrollRef: RefObject<HTMLDivElement>;
 };
-export function MessageSearch({
-  defaultRoomsFilterName,
-  allowGlobal,
-  rooms,
-  senders,
-  scrollRef,
-}: MessageSearchProps) {
+export function MessageSearch({ rooms, senders, scrollRef }: MessageSearchProps) {
   const mx = useMatrixClient();
   const mDirects = useAtomValue(mDirectAtom);
   const allRooms = useRooms(mx, allRoomsAtom, mDirects);
@@ -66,15 +62,30 @@ export function MessageSearch({
   const searchPathSearchParams = useSearchPathSearchParams(searchParams);
   const { navigateRoom } = useRoomNavigate();
 
-  const searchParamRooms = useMemo(() => {
-    if (searchPathSearchParams.rooms) {
-      const joinedRoomIds = decodeSearchParamValueArray(searchPathSearchParams.rooms).filter(
-        (rId) => allRooms.includes(rId)
-      );
-      return joinedRoomIds;
-    }
-    return undefined;
-  }, [allRooms, searchPathSearchParams.rooms]);
+  // Links may still scope the search with `rooms` / `global` (e.g. the room header's search
+  // button). Those are turned into `in:` operators so they show up as chips in the search box.
+  useEffect(() => {
+    const { rooms: roomsParam, global } = searchPathSearchParams;
+    if (!roomsParam && !global) return;
+    const operators = [
+      ...(global === 'true' ? ['in:all'] : []),
+      ...decodeSearchParamValueArray(roomsParam ?? '')
+        .filter((roomId) => allRooms.includes(roomId))
+        .map((roomId) => `in:${roomInsertValue(mx, roomId, allRooms)}`),
+    ];
+    setSearchParams(
+      (prevParams) => {
+        const newParams = new URLSearchParams(prevParams);
+        newParams.delete('rooms');
+        newParams.delete('global');
+        const term = [newParams.get('term'), ...operators].filter(Boolean).join(' ');
+        newParams.delete('term');
+        if (term) newParams.append('term', term);
+        return newParams;
+      },
+      { replace: true }
+    );
+  }, [mx, allRooms, searchPathSearchParams, setSearchParams]);
   const searchParamsSenders = useMemo(() => {
     if (searchPathSearchParams.senders) {
       return decodeSearchParamValueArray(searchPathSearchParams.senders);
@@ -82,28 +93,83 @@ export function MessageSearch({
     return undefined;
   }, [searchPathSearchParams.senders]);
 
-  const msgSearchParams: MessageSearchParams = useMemo(() => {
-    const isGlobal = searchPathSearchParams.global === 'true';
-    const defaultRooms = isGlobal ? undefined : rooms;
+  // The raw term as typed, including operators such as `in:` and `from:`.
+  const rawTerm = searchPathSearchParams.term;
+  const query = useMemo(() => parseSearchQuery(rawTerm ?? ''), [rawTerm]);
 
-    return {
-      term: searchPathSearchParams.term,
+  // The page's rooms (this space, or Home), or every joined room with `in:all`.
+  const filterRooms = query.in.some(isEverywhere) ? undefined : rooms;
+  const resolved = useMemo(
+    () => resolveSearchQuery(mx, query, allRooms, filterRooms ?? allRooms),
+    [mx, query, allRooms, filterRooms]
+  );
+  const queryErrors = useMemo(
+    () => [...query.errors, ...resolved.errors],
+    [query.errors, resolved.errors]
+  );
+
+  const msgSearchParams: MessageSearchParams = useMemo(
+    () => ({
+      term: query.text,
       order: searchPathSearchParams.order ?? SearchOrderBy.Recent,
-      rooms: searchParamRooms ?? defaultRooms,
-      senders: searchParamsSenders ?? senders,
-    };
-  }, [searchPathSearchParams, searchParamRooms, searchParamsSenders, rooms, senders]);
+      // Rooms named with `in:` take precedence over the page's rooms.
+      rooms: resolved.rooms ?? filterRooms,
+      senders: resolved.senders ?? searchParamsSenders ?? senders,
+      before: query.before,
+      after: query.after,
+    }),
+    [query, resolved, searchPathSearchParams.order, filterRooms, searchParamsSenders, senders]
+  );
+  // Operators are shown as filter chips, so the title only repeats the keywords.
+  const resultsTitle = query.text ? `Results for "${query.text}"` : 'Results';
+  // `in:` only narrows where to look: a search needs keywords, a person or a date.
+  const hasCriteria =
+    !!query.text ||
+    query.from.length > 0 ||
+    query.before !== undefined ||
+    query.after !== undefined;
+  // Search only once the operators make sense.
+  const searchable = hasCriteria && queryErrors.length === 0;
 
-  const searchMessages = useMessageSearch(msgSearchParams);
+  // The server cannot search encrypted rooms, so they are scanned on the client.
+  // Everything else goes to server-side search.
+  const encryptedRooms = useMemo(
+    () => new Set(allRooms.filter((roomId) => mx.getRoom(roomId)?.hasEncryptionStateEvent())),
+    [mx, allRooms]
+  );
+  const scanRooms = useMemo(
+    () => (msgSearchParams.rooms ?? allRooms).filter((roomId) => encryptedRooms.has(roomId)),
+    [msgSearchParams.rooms, allRooms, encryptedRooms]
+  );
+  const serverSearchParams: MessageSearchParams = useMemo(
+    () => ({
+      ...msgSearchParams,
+      rooms: msgSearchParams.rooms?.filter((roomId) => !encryptedRooms.has(roomId)),
+    }),
+    [msgSearchParams, encryptedRooms]
+  );
+  // `rooms: undefined` means a global search across all joined rooms.
+  const hasServerRooms =
+    serverSearchParams.rooms === undefined || serverSearchParams.rooms.length > 0;
+  // Server-side search needs keywords; the client-side scan can also list every message
+  // matching just the operators (e.g. `from:@alice:example.org after:2026-10-01`).
+  const serverEnabled = searchable && !!msgSearchParams.term && hasServerRooms;
+  const scanEnabled = searchable && scanRooms.length > 0;
+  const serverNeedsKeyword = searchable && !msgSearchParams.term && hasServerRooms;
+
+  const searchMessages = useMessageSearch(serverSearchParams);
 
   const { status, data, error, fetchNextPage, hasNextPage, isFetchingNextPage } = useInfiniteQuery({
-    enabled: !!msgSearchParams.term,
+    enabled: serverEnabled,
     queryKey: [
       'search',
-      msgSearchParams.term,
-      msgSearchParams.order,
-      msgSearchParams.rooms,
-      msgSearchParams.senders,
+      'server',
+      serverSearchParams.term,
+      serverSearchParams.order,
+      serverSearchParams.rooms,
+      serverSearchParams.senders,
+      serverSearchParams.before,
+      serverSearchParams.after,
     ],
     queryFn: ({ pageParam }) => searchMessages(pageParam),
     initialPageParam: '',
@@ -133,33 +199,9 @@ export function MessageSearch({
     });
   };
   const handleSearchClear = () => {
-    if (searchInputRef.current) {
-      searchInputRef.current.value = '';
-    }
     setSearchParams((prevParams) => {
       const newParams = new URLSearchParams(prevParams);
       newParams.delete('term');
-      return newParams;
-    });
-  };
-
-  const handleSelectedRoomsChange = (selectedRooms?: string[]) => {
-    setSearchParams((prevParams) => {
-      const newParams = new URLSearchParams(prevParams);
-      newParams.delete('rooms');
-      if (selectedRooms && selectedRooms.length > 0) {
-        newParams.append('rooms', encodeSearchParamValueArray(selectedRooms));
-      }
-      return newParams;
-    });
-  };
-  const handleGlobalChange = (global?: boolean) => {
-    setSearchParams((prevParams) => {
-      const newParams = new URLSearchParams(prevParams);
-      newParams.delete('global');
-      if (global) {
-        newParams.append('global', 'true');
-      }
       return newParams;
     });
   };
@@ -205,26 +247,23 @@ export function MessageSearch({
       </ScrollTopContainer>
       <Box ref={scrollTopAnchorRef} direction="Column" gap="300">
         <SearchInput
-          active={!!msgSearchParams.term}
-          loading={status === 'pending'}
+          term={rawTerm}
+          active={searchable}
+          loading={serverEnabled && status === 'pending'}
           searchInputRef={searchInputRef}
           onSearch={handleSearch}
           onReset={handleSearchClear}
-        />
-        <SearchFilters
-          defaultRoomsFilterName={defaultRoomsFilterName}
-          allowGlobal={allowGlobal}
-          roomList={searchPathSearchParams.global === 'true' ? allRooms : rooms}
-          selectedRooms={searchParamRooms}
-          onSelectedRoomsChange={handleSelectedRoomsChange}
-          global={searchPathSearchParams.global === 'true'}
-          onGlobalChange={handleGlobalChange}
+          joinedRooms={allRooms}
+          scopeRooms={msgSearchParams.rooms ?? allRooms}
+          resolvedRooms={resolved.rooms}
+          dateFormatString={dateFormatString}
           order={msgSearchParams.order}
           onOrderChange={handleOrderChange}
         />
+        <SearchQueryNotices errors={queryErrors} serverNeedsKeyword={serverNeedsKeyword} />
       </Box>
 
-      {!msgSearchParams.term && status === 'pending' && (
+      {!hasCriteria && (
         <PageHeroEmpty>
           <PageHeroSection>
             <PageHero
@@ -236,7 +275,7 @@ export function MessageSearch({
         </PageHeroEmpty>
       )}
 
-      {msgSearchParams.term && groups.length === 0 && status === 'success' && (
+      {serverEnabled && !scanEnabled && groups.length === 0 && status === 'success' && (
         <Box
           className={ContainerColor({ variant: 'Warning' })}
           style={{ padding: config.space.S300, borderRadius: config.radii.R400 }}
@@ -245,13 +284,12 @@ export function MessageSearch({
         >
           <Icon size="200" src={Icons.Info} />
           <Text>
-            No results found for <b>{`"${msgSearchParams.term}"`}</b>
+            No results found for <b>{`"${query.text}"`}</b>
           </Text>
         </Box>
       )}
 
-      {((msgSearchParams.term && status === 'pending') ||
-        (groups.length > 0 && vItems.length === 0)) && (
+      {((serverEnabled && status === 'pending') || (groups.length > 0 && vItems.length === 0)) && (
         <Box direction="Column" gap="100">
           {[...Array(8).keys()].map((key) => (
             <SequenceCard variant="SurfaceVariant" key={key} style={{ minHeight: toRem(80) }} />
@@ -262,7 +300,7 @@ export function MessageSearch({
       {vItems.length > 0 && (
         <Box direction="Column" gap="300">
           <Box direction="Column" gap="200">
-            <Text size="H5">{`Results for "${msgSearchParams.term}"`}</Text>
+            <Text size="H5">{resultsTitle}</Text>
             <Line size="300" variant="Surface" />
           </Box>
           <div
@@ -305,6 +343,22 @@ export function MessageSearch({
             </Box>
           )}
         </Box>
+      )}
+
+      {scanEnabled && rawTerm && (
+        <EncryptedSearchResults
+          key={JSON.stringify([rawTerm, scanRooms, msgSearchParams.senders])}
+          rooms={scanRooms}
+          term={query.text}
+          senders={msgSearchParams.senders}
+          before={msgSearchParams.before}
+          after={msgSearchParams.after}
+          title={
+            serverEnabled || serverNeedsKeyword
+              ? `${resultsTitle} in encrypted rooms`
+              : resultsTitle
+          }
+        />
       )}
 
       {error && (

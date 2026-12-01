@@ -39,12 +39,7 @@ export function HomeSearch() {
         <Scroll ref={scrollRef} hideTrack visibility="Hover">
           <PageContent>
             <PageContentCenter>
-              <MessageSearch
-                defaultRoomsFilterName="Home"
-                allowGlobal
-                rooms={rooms}
-                scrollRef={scrollRef}
-              />
+              <MessageSearch rooms={rooms} scrollRef={scrollRef} />
             </PageContentCenter>
           </PageContent>
         </Scroll>
