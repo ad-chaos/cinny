@@ -118,6 +118,26 @@ export class DecryptionManager implements Disposable {
     return event;
   }
 
+  /**
+   * Decrypts a message event without registering it in the encrypted event index.
+   * Use for one-off bulk decryption (e.g. scanning room history for search) where
+   * retrying on late room keys is not needed and keeping every event in memory is undesirable.
+   * @returns The decrypted event, or undefined if decryption failed.
+   */
+  public async decryptUntracked(
+    roomId: string,
+    event: MessageEventWithoutRoomId
+  ): Promise<MessageEventWithoutRoomId | undefined> {
+    try {
+      const [err, decryptedEvent] =
+        await this.machine.roomEncryption.decryptEvent<MessageEventWithoutRoomId>(roomId, event);
+      if (err) return undefined;
+      return decryptedEvent as MessageEventWithoutRoomId;
+    } catch {
+      return undefined;
+    }
+  }
+
   dispose(): void {
     this.disposer.run();
   }

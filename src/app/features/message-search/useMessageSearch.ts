@@ -29,10 +29,25 @@ export type ResultGroup = {
   items: ResultItem[];
 };
 
+export type ScanProgress = {
+  /** Number of events fetched from history in this page. */
+  scanned: number;
+  /** Number of encrypted events that could not be decrypted in this page. */
+  undecryptable: number;
+  /** Timestamp of the oldest event reached in the room currently being scanned. */
+  oldestTs?: number;
+  /** Number of rooms whose history has been fully scanned. */
+  roomsDone: number;
+  /** Number of rooms being scanned. */
+  totalRooms: number;
+};
+
 export type MessageSearchResult = {
   nextToken?: string;
   highlights: string[];
   groups: ResultGroup[];
+  /** Present only for client-side scans of encrypted rooms. */
+  scan?: ScanProgress;
 };
 
 const groupSearchResult = (results: SearchResult[]): ResultGroup[] => {

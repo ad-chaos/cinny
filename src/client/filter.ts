@@ -78,6 +78,14 @@ export const getMessagesFilter = (): RoomEventFilter => {
   return filter;
 };
 
+export const getSearchScanFilter = (senders?: string[]): RoomEventFilter => {
+  const filter: RoomEventFilter = {
+    types: [MessageEvent.RoomMessage, MessageEvent.RoomMessageEncrypted],
+    senders,
+  };
+  return filter;
+};
+
 export const getActivityFilter = (types?: string[], senders?: string[]): RoomEventFilter => {
   const filter: RoomEventFilter = {
     senders,

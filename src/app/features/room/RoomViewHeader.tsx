@@ -101,7 +101,6 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(({ requestClose }, re
   const roomId = useRoom();
   const navigate = useNavigate();
   const spaceId = useSpaceOptionally();
-  const encryptedRooms = useObservableValue(ct.encryptedRooms);
 
   const roomNotifications = useRoomNotifications(roomId, roomToNotificationsAtom);
   const notifications = useRoomTotalNotifications(roomNotifications);
@@ -214,18 +213,16 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(({ requestClose }, re
             Invite
           </Text>
         </MenuItem>
-        {!encryptedRooms.has(roomId) && (
-          <MenuItem
-            onClick={handleSearchClick}
-            size="300"
-            after={<Icon size="100" src={Icons.Search} />}
-            radii="300"
-          >
-            <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
-              Search
-            </Text>
-          </MenuItem>
-        )}
+        <MenuItem
+          onClick={handleSearchClick}
+          size="300"
+          after={<Icon size="100" src={Icons.Search} />}
+          radii="300"
+        >
+          <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+            Search
+          </Text>
+        </MenuItem>
         <MenuItem
           onClick={handleCopyLink}
           size="300"

@@ -26,6 +26,7 @@ import { useRooms } from '../../state/hooks/roomList';
 import { allRoomsAtom } from '../../state/room-list/roomList';
 import { mDirectAtom } from '../../state/mDirectList';
 import { MessageSearchParams, useMessageSearch } from './useMessageSearch';
+import { EncryptedSearchResults } from './EncryptedSearchResults';
 import { SearchGroupMessages, SearchResultGroup } from './SearchResultGroup';
 import { SearchInput } from './SearchInput';
 import { SearchFilters } from './SearchFilters';
@@ -104,16 +105,39 @@ export function MessageSearch({
     };
   }, [searchPathSearchParams, searchParamRooms, searchParamsSenders, rooms, senders]);
 
-  const searchMessages = useMessageSearch(msgSearchParams);
+  const encryptedRooms = useObservableValue(ct.encryptedRooms);
+
+  // The server cannot search encrypted rooms, so they are scanned on the client.
+  // Everything else goes to server-side search.
+  const scanRooms = useMemo(
+    () => (msgSearchParams.rooms ?? allRooms).filter((roomId) => encryptedRooms.has(roomId)),
+    [msgSearchParams.rooms, allRooms, encryptedRooms]
+  );
+
+  const serverSearchParams: MessageSearchParams = useMemo(
+    () => ({
+      ...msgSearchParams,
+      rooms: msgSearchParams.rooms?.filter((roomId) => !encryptedRooms.has(roomId)),
+    }),
+    [msgSearchParams, encryptedRooms]
+  );
+  // `rooms: undefined` means a global search across all joined rooms.
+  const serverEnabled =
+    !!msgSearchParams.term &&
+    (serverSearchParams.rooms === undefined || serverSearchParams.rooms.length > 0);
+  const scanEnabled = !!msgSearchParams.term && scanRooms.length > 0;
+
+  const searchMessages = useMessageSearch(serverSearchParams);
 
   const { status, data, error, fetchNextPage, hasNextPage, isFetchingNextPage } = useInfiniteQuery({
-    enabled: !!msgSearchParams.term,
+    enabled: serverEnabled,
     queryKey: [
       'search',
-      msgSearchParams.term,
-      msgSearchParams.order,
-      msgSearchParams.rooms,
-      msgSearchParams.senders,
+      'server',
+      serverSearchParams.term,
+      serverSearchParams.order,
+      serverSearchParams.rooms,
+      serverSearchParams.senders,
     ],
     queryFn: ({ pageParam }) => searchMessages(pageParam),
     initialPageParam: '',
@@ -222,7 +246,7 @@ export function MessageSearch({
       <Box ref={scrollTopAnchorRef} direction="Column" gap="300">
         <SearchInput
           active={!!msgSearchParams.term}
-          loading={status === 'pending'}
+          loading={serverEnabled && status === 'pending'}
           searchInputRef={searchInputRef}
           onSearch={handleSearch}
           onReset={handleSearchClear}
@@ -253,7 +277,7 @@ export function MessageSearch({
         </PageHeroEmpty>
       )}
 
-      {msgSearchParams.term && groups.length === 0 && status === 'success' && (
+      {serverEnabled && !scanEnabled && groups.length === 0 && status === 'success' && (
         <Box
           className={ContainerColor({ variant: 'Warning' })}
           style={{ padding: config.space.S300, borderRadius: config.radii.R400 }}
@@ -267,8 +291,7 @@ export function MessageSearch({
         </Box>
       )}
 
-      {((msgSearchParams.term && status === 'pending') ||
-        (groups.length > 0 && vItems.length === 0)) && (
+      {((serverEnabled && status === 'pending') || (groups.length > 0 && vItems.length === 0)) && (
         <Box direction="Column" gap="100">
           {[...Array(8).keys()].map((key) => (
             <SequenceCard variant="SurfaceVariant" key={key} style={{ minHeight: toRem(80) }} />
@@ -329,6 +352,21 @@ export function MessageSearch({
             </Box>
           )}
         </Box>
+      )}
+
+      {scanEnabled && msgSearchParams.term && (
+        <EncryptedSearchResults
+          rooms={scanRooms}
+          term={msgSearchParams.term}
+          senders={msgSearchParams.senders}
+          title={
+            serverEnabled
+              ? `Results for "${msgSearchParams.term}" in encrypted rooms`
+              : `Results for "${msgSearchParams.term}"`
+          }
+          getRoomName={getRoomName}
+          getRoomAvatar={getRoomAvatar}
+        />
       )}
 
       {error && (
